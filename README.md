@@ -1,3 +1,5 @@
+> **COGNITOHAZARD WARNING:** This readme is LLM generated! Bewarned!
+
 # auto-rockbox
 
 `arb` is a dev loop and test bench for porting [Rockbox](https://www.rockbox.org)
