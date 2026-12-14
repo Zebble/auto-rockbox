@@ -33,7 +33,7 @@
 enum op {
     OP_INFO = 0, OP_READ32 = 1, OP_WRITE32 = 2, OP_PMU_READ = 3,
     OP_PMU_WRITE = 4, OP_RESET = 5,
-    OP_LCD_INIT = 6, OP_LCD_FILL = 7, OP_LCD_BACKLIGHT = 8,
+    OP_LCD_INIT = 6, OP_LCD_FILL = 7, OP_LCD_BACKLIGHT = 8, OP_CPU_CLOCK = 9, OP_LAUNCH = 10,
 };
 
 struct svc_args { uint32_t magic, op, a0, a1, a2; };
@@ -91,6 +91,61 @@ static int reset(uint32_t reason, uint32_t *out)
     for (;;) delay(1000);
 }
 
+/* Processor clock: SysTick on the processor clock (CLKSOURCE = 1) over
+ * 10 ms of the 1 MHz counter at 0x40082104 (hardware.md). This core has no
+ * DWT cycle counter (DWT_CTRL NOCYCCNT). Returns Hz; SysTick left off. */
+#define SYST_CSR 0xe000e010u
+#define SYST_RVR 0xe000e014u
+#define SYST_CVR 0xe000e018u
+#define US_COUNTER 0x40082104u
+static uint32_t cpu_clock(void)
+{
+    uint32_t csr = R32(SYST_CSR), rvr = R32(SYST_RVR);
+    W32(SYST_CSR, 0);
+    W32(SYST_RVR, 0xffffffu);
+    W32(SYST_CVR, 0);
+    uint32_t t0 = R32(US_COUNTER);
+    while (R32(US_COUNTER) == t0) { }
+    t0 = R32(US_COUNTER);
+    W32(SYST_CSR, 5u);                  /* enable, processor clock, no IRQ */
+    uint32_t start = R32(SYST_CVR);
+    while (R32(US_COUNTER) - t0 < 10000u) { }
+    uint32_t end = R32(SYST_CVR);
+    W32(SYST_CSR, csr);
+    W32(SYST_RVR, rvr);
+    return ((start - end) & 0xffffffu) * 100u;
+}
+
+/* Hand the CPU to an image loaded in SRAM. We run inside the ROM's USB
+ * interrupt (handler mode): interrupts off, every NVIC line disabled and
+ * its pending bit cleared, SysTick off, VTOR = VTOR_ADDR (0 = leave), then
+ * an exception return to thread mode on the MSP with a made-up frame whose
+ * PC is ENTRY and whose SP ends at SP. PRIMASK stays set: the image enables
+ * interrupts when it is ready. The ROM's USB stops answering. */
+#define NVIC_ICER0 0xe000e180u
+#define NVIC_ICPR0 0xe000e280u
+#define SCB_ICSR   0xe000ed04u
+#define SCB_VTOR   0xe000ed08u
+static void __attribute__((noreturn)) launch(uint32_t entry, uint32_t sp, uint32_t vtor)
+{
+    __asm__ volatile ("cpsid i" ::: "memory");
+    W32(SYST_CSR, 0);
+    for (unsigned i = 0; i < 8; ++i) {
+        W32(NVIC_ICER0 + 4u * i, 0xffffffffu);
+        W32(NVIC_ICPR0 + 4u * i, 0xffffffffu);
+    }
+    W32(SCB_ICSR, (1u << 27) | (1u << 25));     /* PendSV, SysTick pending: clear */
+    if (vtor) W32(SCB_VTOR, vtor);
+    uint32_t *frame = (uint32_t *)((sp & ~7u) - 32u);
+    for (unsigned i = 0; i < 5; ++i) frame[i] = 0;
+    frame[5] = 0xffffffffu;                     /* LR */
+    frame[6] = entry & ~1u;                     /* PC */
+    frame[7] = 0x01000000u;                     /* xPSR: Thumb */
+    __asm__ volatile ("dsb\n isb\n msr msp, %0\n bx %1"
+                      :: "r"(frame), "r"(0xfffffff9u) : "memory");
+    __builtin_unreachable();
+}
+
 void svc_main(uint32_t caller_msp, uint32_t *reply);
 void svc_main(uint32_t caller_msp, uint32_t *reply)
 {
@@ -132,6 +187,15 @@ void svc_main(uint32_t caller_msp, uint32_t *reply)
     }
     case OP_RESET:
         st = reset(a->a0, &res[3]);
+        break;
+    case OP_LAUNCH:
+        if (!(a->a0 & 1u) || a->a1 < 0x808100u || a->a1 > 0x900000u) {
+            st = ST_BAD_ARGS;
+            break;
+        }
+        launch(a->a0, a->a1, a->a2);
+    case OP_CPU_CLOCK:
+        res[3] = cpu_clock();
         break;
     case OP_LCD_INIT:
         st = lcd_init(&res[3]);

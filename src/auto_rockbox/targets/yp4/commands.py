@@ -8,11 +8,13 @@ import time
 from argparse import Namespace
 from pathlib import Path
 
+from ...elf import Elf
 from ...registry import Context, arg, command
 from . import Yp4
 from .power import set_charging
 from .rom import (
     IMAGE_SIZE,
+    LOAD_RANGE,
     REASON_FIRMWARE,
     REASON_USB,
     SECTOR,
@@ -49,13 +51,16 @@ def wait(ctx: Context, args: Namespace) -> int:
     return 0
 
 
-@command("state", help="the payload's view (MSP, IPSR, VTOR, CPUID) and the boot-reason PMU bits",
+@command("state", help="the payload's view (MSP, IPSR, VTOR, CPUID), the CPU clock and the "
+                         "boot-reason PMU bits",
          target=YP4)
 def state(ctx: Context, args: Namespace) -> int:
     with _yp4(ctx).session() as rom:
         info = rom.info()
         p13, p14 = rom.pmu_read(0x13), rom.pmu_read(0x14)
+        hz = rom.cpu_hz()
     print(" ".join(f"{n}={v:#x}" for n, v in info.items()))
+    print(f"cpu clock ~{hz / 1e6:.1f} MHz (SysTick over 10 ms of the 1 MHz counter)")
     print(f"pmu13={p13:#x} pmu14={p14:#x} boot reason={((p13 & 3) << 1) | (p14 & 1)}")
     return 0
 
@@ -180,3 +185,28 @@ def lcd(ctx: Context, args: Namespace) -> int:
         print(" ".join(f"{n}={v:#x}" for n, v in zip(LCD_REPORT, vals, strict=True)))
     print(f"status: {r.status.name.lower() if isinstance(r.status, Status) else r.status}")
     return 0 if r.status == Status.OK else 1
+
+
+@command("load", help="load an ELF's segments into SRAM through the ROM and start it "
+                      "(no flash written; the ROM's USB stops until M + plug-in)",
+         target=YP4,
+         args=[arg("elf", type=Path),
+               arg("--sp", type=num, default=LOAD_RANGE[1],
+                   help="initial SP (the image's start-up code sets its own)")])
+def load(ctx: Context, args: Namespace) -> int:
+    elf = Elf(args.elf)
+    segs = [s for s in elf.segments if s.data]
+    for s in segs:
+        if not (LOAD_RANGE[0] <= s.paddr and s.paddr + s.memsz <= LOAD_RANGE[1]):
+            print(f"segment {s.paddr:#x}+{s.memsz:#x} outside SRAM "
+                  f"[{LOAD_RANGE[0]:#x}, {LOAD_RANGE[1]:#x})", file=sys.stderr)
+            return 1
+    t0 = time.monotonic()
+    with _yp4(ctx).session() as rom:
+        for s in segs:
+            rom.load(s.paddr, s.data)
+        print(f"loaded {sum(len(s.data) for s in segs)} bytes in {time.monotonic() - t0:.1f} s; "
+              f"entry {elf.entry:#x}")
+        rom.launch(elf.entry, args.sp)
+    print("started")
+    return 0

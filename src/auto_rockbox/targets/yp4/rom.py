@@ -56,6 +56,10 @@ WRITABLE = (0x10000, 0x3FB000)
 SCRATCH = 0x3FB000                  # programmed by every RAM load after `init`
 CRC_BATCH = 128                     # check_flash commands per smtlink_dump call
 
+# SRAM an image may be loaded into: above the payload, its stack and args
+# (0x806000..0x808040) and the ROM's own data and stack below them.
+LOAD_RANGE = (0x810000, 0x900000)
+
 REASON_FIRMWARE = 0                 # boot reason: the bootloader loads FIRM
 REASON_USB = 7                      # boot reason: the bootloader serves ROM USB download
 
@@ -74,6 +78,8 @@ class Op(IntEnum):
     LCD_INIT = 6        # pads, clock, LCDC, reset pulse, panel init table (payload/lcd.c)
     LCD_FILL = 7        # a0 = RGB565 colour, a1 = pattern (0 solid, 1 bands + square)
     LCD_BACKLIGHT = 8   # a0 = 0/1: pad 1.3 GPIO out at that level; 2: pad 1.3 to PWM mux
+    CPU_CLOCK = 9       # reply: processor clock in Hz (SysTick over 10 ms of the 1 MHz counter)
+    LAUNCH = 10         # a0 = Thumb entry, a1 = SP, a2 = VTOR (0 = leave); no reply on success
 
 
 class Status(IntEnum):
@@ -281,6 +287,9 @@ class Rom:
     def info(self) -> dict[str, int]:
         return dict(zip(INFO_NAMES, self.ok(Op.INFO).words[3:3 + len(INFO_NAMES)], strict=True))
 
+    def cpu_hz(self) -> int:
+        return self.ok(Op.CPU_CLOCK).value
+
     def read32(self, addr: int) -> int:
         return self.ok(Op.READ32, addr).value
 
@@ -303,6 +312,28 @@ class Rom:
     def lcd(self, op: Op, a0: int = 0, a1: int = 0) -> Reply:
         """A display op; the reply's status says whether it got through"""
         return self.call(op, a0, a1, usb_timeout_ms=15000)
+
+    def load(self, addr: int, data: bytes) -> None:
+        """Write DATA to SRAM at ADDR, inside LOAD_RANGE, through the ROM.
+        Refused after `init` in this conversation: then every RAM load also
+        programs flash sector 0x3FB000."""
+        if not (LOAD_RANGE[0] <= addr and addr + len(data) <= LOAD_RANGE[1]):
+            raise ValueError(f"load {addr:#x}+{len(data):#x} outside SRAM "
+                             f"[{LOAD_RANGE[0]:#x}, {LOAD_RANGE[1]:#x})")
+        if self.flash_ready:
+            raise DeviceError("RAM load after a flash command in the same session")
+        f = self.tmp / "load.bin"
+        f.write_bytes(data)
+        self.smtlink("write_mem", hex(addr), 0, 0, f, timeout=60 + len(data) / 100_000)
+
+    def launch(self, entry: int, sp: int, vtor: int = 0) -> None:
+        """Hand the CPU to a loaded image; the ROM's USB stops answering,
+        so a call that times out is the good outcome"""
+        try:
+            r = self.call(Op.LAUNCH, entry, sp, vtor, usb_timeout_ms=2000)
+        except DeviceError:
+            return
+        raise DeviceError(f"launch {entry:#x}: {_status(r.status)}")
 
     def reset(self, reason: int) -> UsbId | None:
         """Sets the boot reason and resets the PMU: REASON_FIRMWARE boots the
