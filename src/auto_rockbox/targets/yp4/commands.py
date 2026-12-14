@@ -22,6 +22,7 @@ from .rom import (
     DeviceError,
     Op,
     Status,
+    _status,
     crc16,
     rom_devices,
     wait_rom,
@@ -208,6 +209,22 @@ def adc(ctx: Context, args: Namespace) -> int:
                 last = now
             if time.monotonic() >= end:
                 return 0
+
+
+SD_PROBE_REPORT = ("gate_on", "ctrl", "cmd0_events", "cmd8_events", "cmd8_resp",
+                   "status", "acmd41_events", "acmd41_resp")
+
+
+@command("sd-probe", help="bring SD host A or B up and send CMD0, CMD8 and ACMD41; "
+         "a card on it answers CMD8 with 0x1aa", target=YP4,
+         args=[arg("host", choices=("a", "b"))])
+def sd_probe(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        r = rom.call(Op.SD_PROBE, "ab".index(args.host), usb_timeout_ms=5000)
+    print(f"host {args.host}: {_status(r.status)}")
+    for name, v in zip(SD_PROBE_REPORT, r.words[3:3 + len(SD_PROBE_REPORT)], strict=True):
+        print(f"  {name:14} {v:#010x}")
+    return 0 if r.status == Status.OK else 1
 
 
 LCD_REPORT = ("fail_step", "lcd_status", "lcd_ctrl", "lcd_if", "clk_64", "clk_74",

@@ -34,7 +34,7 @@ enum op {
     OP_INFO = 0, OP_READ32 = 1, OP_WRITE32 = 2, OP_PMU_READ = 3,
     OP_PMU_WRITE = 4, OP_RESET = 5,
     OP_LCD_INIT = 6, OP_LCD_FILL = 7, OP_LCD_BACKLIGHT = 8, OP_CPU_CLOCK = 9, OP_LAUNCH = 10,
-    OP_ADC_KEYS = 11,
+    OP_ADC_KEYS = 11, OP_SD_PROBE = 12,
 };
 
 struct svc_args { uint32_t magic, op, a0, a1, a2; };
@@ -209,6 +209,9 @@ void svc_main(uint32_t caller_msp, uint32_t *reply)
         break;
     case OP_ADC_KEYS:
         st = adc_keys(&res[3]);
+        break;
+    case OP_SD_PROBE:
+        st = sd_probe(a->a0, &res[3]);
         break;
     default:
         st = ST_BAD_ARGS;

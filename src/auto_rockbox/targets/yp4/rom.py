@@ -63,7 +63,7 @@ LOAD_RANGE = (0x810000, 0x900000)
 REASON_FIRMWARE = 0                 # boot reason: the bootloader loads FIRM
 REASON_USB = 7                      # boot reason: the bootloader serves ROM USB download
 
-PAYLOAD_SOURCES = ("svc.c", "lcd.c", "adc.c", "svc.h", "entry.S", "svc.ld")
+PAYLOAD_SOURCES = ("svc.c", "lcd.c", "adc.c", "sd.c", "svc.h", "entry.S", "svc.ld")
 PAYLOAD_CFLAGS = ("-mcpu=cortex-m4", "-mthumb", "-Os", "-ffreestanding", "-fno-builtin",
                   "-nostdlib", "-Wall", "-Wextra", "-ffunction-sections")
 
@@ -81,6 +81,7 @@ class Op(IntEnum):
     CPU_CLOCK = 9       # reply: processor clock in Hz (SysTick over 10 ms of the 1 MHz counter)
     LAUNCH = 10         # a0 = Thumb entry, a1 = SP, a2 = VTOR (0 = leave); no reply on success
     ADC_KEYS = 11       # reply: ADC channels 0, 2, 3, 9, bank 1 input, ADC CTRL (payload/adc.c)
+    SD_PROBE = 12       # a0 = host 0 (A) or 1 (B): CMD0, CMD8, ACMD41 at 375 kHz (payload/sd.c)
 
 
 class Status(IntEnum):

@@ -23,4 +23,6 @@ int lcd_fill(uint32_t colour, uint32_t pattern, uint32_t *out);
 int lcd_backlight(uint32_t level, uint32_t *out);
 /* Key ADC test (adc.c): OUT gets 6 words */
 int adc_keys(uint32_t *out);
+/* SD host probe (sd.c): OUT gets 8 words */
+int sd_probe(uint32_t which, uint32_t *out);
 #endif
