@@ -6,10 +6,11 @@ held while USB is plugged in (the ROM's strap on pad 1.9), or the stock
 bootloader's boot reason 7 after a PMU reset. Flash goes through the ROM's
 own commands; PMU access and resets through a service payload.
 
-Bring-up state: there is no YP4 dev build yet, so the dev loop (launch,
-wait_return, read_log) is not wired; what works is the ROM side: state,
-PMU, battery and charger guard, flash read/write inside WRITABLE, and the
-resets into stock firmware and back into USB download.
+The dev loop runs images from SRAM (0x810000 up): the host writes the run
+config into the dev block (devblock.py), loads the ELF's segments and starts
+it; the image logs into the dev block's ring and, after the run's time, goes
+back to ROM USB by itself (sl6806_return_to_rom in the port), where the host
+reads the log. A hung image needs M + plug in again.
 """
 
 from __future__ import annotations
@@ -18,12 +19,24 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from ...elf import Elf
 from ...lock import DeviceLock
 from ...registry import register_target
-from ...target import Battery, Lcd, RunRequest, Target, Unsupported
+from ...target import Battery, Lcd, RunRequest, Target
 from ...workspace import ConfigError
+from . import devblock
 from .power import guard
-from .rom import ROM_PID, ROM_VID, DeviceError, Rom, build_payload, rom_devices
+from .rom import (
+    LOAD_RANGE,
+    ROM_PID,
+    ROM_VID,
+    DeviceError,
+    Rom,
+    UsbId,
+    build_payload,
+    rom_devices,
+    wait_rom,
+)
 
 CHARGE_LIMIT_MV = 4180                  # the charge guard's default
 
@@ -51,9 +64,10 @@ class Yp4(Target):
 
     name = "yp4"
     summary = "SL6806, 4 MiB NOR (XIP), 1 MiB SRAM; boot ROM USB 301a:2800 (M + plug in)"
-    lcd = Lcd(240, 320)                 # GUESS: the panel's size is not measured yet
+    lcd = Lcd(240, 296)                 # measured (docs/yp4/hardware.md, Panel)
     key_letters = "UDLRS"               # GUESS: d-pad + select until the key driver exists
     capabilities = frozenset({"battery"})
+    return_line = devblock.RETURN_LINE
 
     def lock(self) -> DeviceLock:
         return DeviceLock(self.name, file=self.conf.string("lock", "auto-rockbox-yp3.lock"))
@@ -98,16 +112,45 @@ class Yp4(Target):
             return guard(rom, self.conf.integer("charge_limit_mv", CHARGE_LIMIT_MV),
                          self.battery_log)
 
-    # The dev loop needs a YP4 dev build (docs/yp4/TODO.md, Phase 2)
+    # ---- the dev loop ----
+
+    @staticmethod
+    def start(rom: Rom, elf: Elf, sp: int = LOAD_RANGE[1]) -> UsbId:
+        """Load ELF's segments into SRAM and start it; the ROM device it
+        was, to wait for a new one. Segments outside LOAD_RANGE or into the
+        dev block are refused before anything is written."""
+        segs = [s for s in elf.segments if s.memsz]
+        for s in segs:
+            end = s.paddr + s.memsz
+            if not (LOAD_RANGE[0] <= s.paddr and end <= devblock.DEV_BLOCK):
+                raise DeviceError(f"segment {s.paddr:#x}+{s.memsz:#x} outside "
+                                  f"[{LOAD_RANGE[0]:#x}, {devblock.DEV_BLOCK:#x}) "
+                                  "(SRAM below the dev block)")
+        for s in segs:
+            if s.data:
+                rom.load(s.paddr, s.data)
+        old = rom.check_device()
+        rom.launch(elf.entry, sp)
+        return old
 
     def launch(self, req: RunRequest) -> None:
-        raise Unsupported("yp4: no dev build yet (launch)")
+        config = devblock.run_config(self.run_config(req))
+        elf = Elf(req.image)
+        with self.rom() as rom:
+            rom.load(devblock.CFG, config)
+            rom.load(devblock.LOG, devblock.EMPTY_LOG_HEADER)
+            self._before = self.start(rom, elf)
+        print(f"launched {req.image.name} (entry {elf.entry:#x}); return after {req.seconds} s")
 
     def wait_return(self, deadline: float, tick: Callable[[], None]) -> bool:
-        raise Unsupported("yp4: no dev build yet (wait_return)")
+        return wait_rom(deadline, self._before, tick) is not None
 
     def read_log(self, elf: Path | None = None) -> str:
-        raise Unsupported("yp4: no dev build yet (read_log)")
+        with self.rom() as rom:
+            head = devblock.log_header(rom.read_mem(devblock.LOG, devblock.LOG_HEADER))
+            ring = rom.read_mem(devblock.LOG + devblock.LOG_HEADER, devblock.RING_BYTES)
+        text = devblock.log_text(head.total, ring)
+        return text if head.boots == 1 else text + f"-- {head.boots} boots since the launch\n"
 
 
 from . import commands  # noqa: E402, F401  (it registers, and uses Yp4)

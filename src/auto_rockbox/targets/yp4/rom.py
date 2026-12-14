@@ -326,6 +326,15 @@ class Rom:
         f.write_bytes(data)
         self.smtlink("write_mem", hex(addr), 0, 0, f, timeout=60 + len(data) / 100_000)
 
+    def read_mem(self, addr: int, n: int) -> bytes:
+        """N bytes of memory at ADDR, read by the ROM itself (no payload)"""
+        f = self.tmp / "read.bin"
+        self.smtlink("read_mem", hex(addr), hex(n), f, timeout=30 + n / 100_000)
+        data = f.read_bytes()
+        if len(data) != n:
+            raise DeviceError(f"read_mem {addr:#x}: {len(data)} of {n} bytes")
+        return data
+
     def launch(self, entry: int, sp: int, vtor: int = 0) -> None:
         """Hand the CPU to a loaded image; the ROM's USB stops answering,
         so a call that times out is the good outcome"""

@@ -197,21 +197,11 @@ def lcd(ctx: Context, args: Namespace) -> int:
                    help="then wait this long for the image to return to ROM USB")])
 def load(ctx: Context, args: Namespace) -> int:
     elf = Elf(args.elf)
-    segs = [s for s in elf.segments if s.data]
-    for s in segs:
-        if not (LOAD_RANGE[0] <= s.paddr and s.paddr + s.memsz <= LOAD_RANGE[1]):
-            print(f"segment {s.paddr:#x}+{s.memsz:#x} outside SRAM "
-                  f"[{LOAD_RANGE[0]:#x}, {LOAD_RANGE[1]:#x})", file=sys.stderr)
-            return 1
     t0 = time.monotonic()
     with _yp4(ctx).session() as rom:
-        for s in segs:
-            rom.load(s.paddr, s.data)
-        print(f"loaded {sum(len(s.data) for s in segs)} bytes in {time.monotonic() - t0:.1f} s; "
-              f"entry {elf.entry:#x}")
-        old = rom.check_device()
-        rom.launch(elf.entry, args.sp)
-    print("started")
+        old = Yp4.start(rom, elf, args.sp)
+    print(f"loaded {sum(len(s.data) for s in elf.segments)} bytes and started in "
+          f"{time.monotonic() - t0:.1f} s; entry {elf.entry:#x}")
     if not args.wait:
         return 0
     back = wait_rom(time.monotonic() + args.wait, old)
