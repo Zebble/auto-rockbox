@@ -1,0 +1,182 @@
+"""The YP4's own commands in ROM USB: state, PMU, charger, flash and the
+resets into stock firmware and back into USB download."""
+
+from __future__ import annotations
+
+import sys
+import time
+from argparse import Namespace
+from pathlib import Path
+
+from ...registry import Context, arg, command
+from . import Yp4
+from .power import set_charging
+from .rom import (
+    IMAGE_SIZE,
+    REASON_FIRMWARE,
+    REASON_USB,
+    SECTOR,
+    WRITABLE,
+    Op,
+    Status,
+    crc16,
+    rom_devices,
+    wait_rom,
+)
+
+YP4 = {"yp4"}
+
+
+def _yp4(ctx: Context) -> Yp4:
+    t = ctx.t
+    if not isinstance(t, Yp4):
+        raise TypeError(f"{t.name}: not a YP4")
+    return t
+
+
+def num(s: str) -> int:
+    return int(s, 0)
+
+
+@command("wait", help="wait for the player in ROM USB (SL6806 serial)", target=YP4,
+         args=[arg("seconds", type=float, nargs="?", default=60.0)])
+def wait(ctx: Context, args: Namespace) -> int:
+    ident = wait_rom(time.monotonic() + args.seconds)
+    if ident is None:
+        print("timeout: no SL6806 ROM USB", file=sys.stderr)
+        return 1
+    print(f"rom {ident.name} (bus {ident.bus} device {ident.dev})")
+    return 0
+
+
+@command("state", help="the payload's view (MSP, IPSR, VTOR, CPUID) and the boot-reason PMU bits",
+         target=YP4)
+def state(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        info = rom.info()
+        p13, p14 = rom.pmu_read(0x13), rom.pmu_read(0x14)
+    print(" ".join(f"{n}={v:#x}" for n, v in info.items()))
+    print(f"pmu13={p13:#x} pmu14={p14:#x} boot reason={((p13 & 3) << 1) | (p14 & 1)}")
+    return 0
+
+
+@command("pmu", help="read a PMU register, or write it with VALUE (read back)", target=YP4,
+         args=[arg("index", type=num), arg("value", type=num, nargs="?")])
+def pmu(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        if args.value is not None:
+            rom.pmu_write(args.index, args.value)
+        v = rom.pmu_read(args.index)
+    print(f"pmu[{args.index:#04x}] = {v:#04x}")
+    return 0
+
+
+@command("charger", help="switch the charger on or off (PMU 0x17 bit 2)", target=YP4,
+         args=[arg("state", choices=["on", "off"])])
+def charger(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        p17 = set_charging(rom, args.state == "on")
+    print(f"charger {args.state} (pmu17={p17:#x})")
+    return 0
+
+
+@command("read-flash", help="read flash to a file (default: all 4 MiB)", target=YP4,
+         args=[arg("out", type=Path), arg("--addr", type=num, default=0),
+               arg("--size", type=num, default=IMAGE_SIZE)])
+def read_flash(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        data = rom.read_flash(args.addr, args.size)
+    args.out.write_bytes(data)
+    print(f"{args.out}: {len(data)} bytes from {args.addr:#x}")
+    return 0
+
+
+@command("verify", help="compare the flash with a full 4 MiB image, sector by sector "
+                        "(the ROM's CRC16, no transfer of the data)", target=YP4,
+         args=[arg("image", type=Path)])
+def verify(ctx: Context, args: Namespace) -> int:
+    image = args.image.read_bytes()
+    if len(image) != IMAGE_SIZE:
+        print(f"{args.image}: {len(image)} bytes, not {IMAGE_SIZE}", file=sys.stderr)
+        return 1
+    with _yp4(ctx).session() as rom:
+        addrs = list(range(0, IMAGE_SIZE, SECTOR))
+        diff = [a for a, got in zip(addrs, rom.flash_crcs(addrs), strict=True)
+                if got != crc16(image[a:a + SECTOR])]
+    writable = [a for a in diff if WRITABLE[0] <= a < WRITABLE[1]]
+    for a in diff:
+        print(f"differs: {a:#08x}{'' if a in writable else ' (protected)'}")
+    print(f"{len(diff)} of {IMAGE_SIZE // SECTOR} sectors differ, {len(writable)} writable "
+          "(the exit status counts those: the tool scratch and PSMP always may differ)")
+    return 1 if writable else 0
+
+
+@command("stock", help="write a stock image back (inside the writable range) and boot it",
+         target=YP4, args=[arg("image", type=Path, nargs="?",
+                               help="a full 4 MiB read (default: [targets.yp4] stock_image)")])
+def stock(ctx: Context, args: Namespace) -> int:
+    t = _yp4(ctx)
+    path = args.image or t.conf.opt_path("stock_image")
+    if path is None:
+        print("no image: give one or set [targets.yp4] stock_image", file=sys.stderr)
+        return 1
+    with t.session() as rom:
+        rom.flash(path.read_bytes())
+        rom.reset(REASON_FIRMWARE)
+    print("stock firmware booting")
+    return 0
+
+
+@command("boot", help="reset into the flashed firmware (boot reason 0, PMU reset)", target=YP4)
+def boot(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        rom.reset(REASON_FIRMWARE)
+    print("reset sent")
+    return 0
+
+
+@command("rom", help="reset into the stock bootloader's USB mode (boot reason 7, PMU "
+                     "reset). It answers INQUIRY only: vendor commands wedge it (hardware.md)",
+         target=YP4)
+def rom_cmd(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        old = rom.reset(REASON_USB)
+        print("reset sent")
+    ident = wait_rom(time.monotonic() + 30, old)
+    print(f"rom {ident.name} (serial {ident.serial})" if ident
+          else f"did not return; 301a:2800 now: {rom_devices()}")
+    return 0 if ident else 1
+
+
+@command("peek", help="read 32-bit words through the payload", target=YP4,
+         args=[arg("addr", type=num), arg("count", type=num, nargs="?", default=1)])
+def peek(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        for i in range(args.count):
+            a = args.addr + 4 * i
+            print(f"{a:#010x}: {rom.read32(a):#010x}")
+    return 0
+
+
+LCD_REPORT = ("fail_step", "lcd_status", "lcd_ctrl", "lcd_if", "clk_64", "clk_74",
+              "clk_sel_3f", "timer_moved", "transfers")
+
+
+@command("lcd", help="display test from ROM USB (payload/lcd.c): init, fill, bars, backlight",
+         target=YP4,
+         args=[arg("action", choices=["init", "fill", "bars", "backlight"]),
+               arg("value", type=num, nargs="?", default=0,
+                   help="fill/bars: RGB565 colour (bars: the corner square); "
+                        "backlight: 0 = low, 1 = high, 2 = PWM mux")])
+def lcd(ctx: Context, args: Namespace) -> int:
+    op = {"init": Op.LCD_INIT, "fill": Op.LCD_FILL, "bars": Op.LCD_FILL,
+          "backlight": Op.LCD_BACKLIGHT}[args.action]
+    with _yp4(ctx).session() as rom:
+        r = rom.lcd(op, args.value, 1 if args.action == "bars" else 0)
+    if op == Op.LCD_BACKLIGHT:
+        print(f"pad 1.3 mux word {r.words[3]:#010x}, bank 1 input {r.words[4]:#010x}")
+    else:
+        vals = r.words[3:3 + len(LCD_REPORT)]
+        print(" ".join(f"{n}={v:#x}" for n, v in zip(LCD_REPORT, vals, strict=True)))
+    print(f"status: {r.status.name.lower() if isinstance(r.status, Status) else r.status}")
+    return 0 if r.status == Status.OK else 1
