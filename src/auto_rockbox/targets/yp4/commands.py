@@ -12,6 +12,7 @@ from ...elf import Elf
 from ...fb import decode, scaled
 from ...registry import Context, arg, command
 from . import Yp4
+from .native import firm_slot
 from .power import set_charging
 from .rom import (
     IMAGE_SIZE,
@@ -132,6 +133,21 @@ def stock(ctx: Context, args: Namespace) -> int:
         rom.flash(path.read_bytes())
         rom.reset(REASON_FIRMWARE)
     print("stock firmware booting")
+    return 0
+
+
+@command("install", help="write an image to the FIRM slot so the stock bootloader starts "
+                         "it at power-on (changed sectors only), then optionally boot it",
+         target=YP4, args=[arg("elf", type=Path),
+                           arg("--boot", action="store_true", help="reset into it after")])
+def install(ctx: Context, args: Namespace) -> int:
+    parts = firm_slot(Elf(args.elf))
+    with _yp4(ctx).session() as rom:
+        for p in parts:
+            rom.program(p.offset, p.data)
+        if args.boot:
+            rom.reset(REASON_FIRMWARE)
+    print(f"installed {args.elf.name}" + (": booting" if args.boot else ""))
     return 0
 
 

@@ -25,6 +25,7 @@ from ...registry import register_target
 from ...target import Battery, Lcd, RunRequest, Target
 from ...workspace import ConfigError
 from . import devblock
+from .native import firm_slot
 from .power import guard
 from .rom import (
     FLASH_WINDOW,
@@ -119,7 +120,7 @@ class Yp4(Target):
     @staticmethod
     def start(rom: Rom, elf: Elf, sp: int = LOAD_RANGE[1]) -> UsbId:
         """Load ELF's segments into SRAM, write those in the flash window to
-        flash (changed sectors only), and start it; the ROM device it was, to
+        flash with the FIRM slot (changed sectors only), and start it; the ROM device it was, to
         wait for a new one. Segments anywhere else (the dev block, the boot
         loader's or the settings' flash) are refused before anything is
         written."""
@@ -141,8 +142,12 @@ class Yp4(Target):
         for s in ram:
             if s.data:
                 rom.load(s.paddr, s.data)
-        for s in flash:
-            rom.program(s.paddr - FLASH_WINDOW, s.data)
+        # An image with code in flash also gets the FIRM slot, so the stock
+        # bootloader starts the same build at power-on (native.py); one that
+        # runs from SRAM alone leaves the installed one.
+        if flash:
+            for p in firm_slot(elf):
+                rom.program(p.offset, p.data)
         rom.flash_on()      # every image starts with the controller on
         old = rom.check_device()
         rom.launch(elf.entry, sp)
