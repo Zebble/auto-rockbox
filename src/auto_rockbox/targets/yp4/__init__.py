@@ -143,6 +143,7 @@ class Yp4(Target):
                 rom.load(s.paddr, s.data)
         for s in flash:
             rom.program(s.paddr - FLASH_WINDOW, s.data)
+        rom.flash_on()      # every image starts with the controller on
         old = rom.check_device()
         rom.launch(elf.entry, sp)
         return old

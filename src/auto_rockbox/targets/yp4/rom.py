@@ -374,6 +374,14 @@ class Rom:
         self.flash_ready = True
         return text
 
+    def flash_on(self) -> None:
+        """Send `init` once: the flash controller clocked and the window on
+        (single line). After a replug the controller is off (its registers
+        and clock read 0), and an image that reads the window or sends it a
+        command then stalls the bus."""
+        if not self.flash_ready:
+            self._flash()
+
     def read_flash(self, addr: int, n: int) -> bytes:
         if addr < 0 or n < 0 or addr + n > IMAGE_SIZE:
             raise ValueError(f"flash read {addr:#x}+{n:#x} outside the flash")
