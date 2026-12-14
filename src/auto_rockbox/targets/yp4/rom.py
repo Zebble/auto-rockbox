@@ -53,6 +53,7 @@ IMAGE_SIZE = 4 * 1024 * 1024        # the whole NOR
 # Below: boot header, stock bootloader, partition table. From 0x3FB000: the
 # ROM's WRITERAM scratch sector, then PSMP (this player's settings).
 WRITABLE = (0x10000, 0x3FB000)
+FLASH_WINDOW = 0xC00000              # flash offset X runs at FLASH_WINDOW + X (after `init`)
 SCRATCH = 0x3FB000                  # programmed by every RAM load after `init`
 CRC_BATCH = 128                     # check_flash commands per smtlink_dump call
 
@@ -409,6 +410,30 @@ class Rom:
         f = self.tmp / "sector.bin"
         f.write_bytes(data)
         self._flash("write_flash", hex(addr), 0, hex(SECTOR), f)
+
+    def program(self, addr: int, data: bytes, echo: Callable[[str], None] = print) -> int:
+        """Puts DATA at flash offset ADDR (sector-aligned, inside WRITABLE;
+        the last sector's tail is 0xFF): writes only the sectors whose CRC
+        differs, then checks those again. The number of sectors written."""
+        n = -(-len(data) // SECTOR) * SECTOR
+        if addr % SECTOR or not (WRITABLE[0] <= addr and addr + n <= WRITABLE[1]):
+            raise ValueError(f"flash {addr:#x}+{n:#x}: outside the writable flash "
+                             f"[{WRITABLE[0]:#x}, {WRITABLE[1]:#x}) or not sector-aligned")
+        data = data.ljust(n, b"\xff")
+        addrs = list(range(addr, addr + n, SECTOR))
+        want = {a: crc16(data[a - addr:a - addr + SECTOR]) for a in addrs}
+        t0 = time.monotonic()
+        diff = [a for a, got in zip(addrs, self.flash_crcs(addrs), strict=True) if got != want[a]]
+        for a in diff:
+            self.write_sector(a, data[a - addr:a - addr + SECTOR])
+        if diff:
+            still = [hex(a) for a, got in zip(diff, self.flash_crcs(diff), strict=True)
+                     if got != want[a]]
+            if still:
+                raise DeviceError(f"verify failed: {still}")
+        echo(f"flash {addr:#x}+{n:#x}: {len(diff)} of {len(addrs)} sectors written "
+             f"({time.monotonic() - t0:.1f} s)")
+        return len(diff)
 
     def flash(self, image: bytes, echo: Callable[[str], None] = print) -> None:
         """Writes the sectors of IMAGE (a whole-flash image) that differ from

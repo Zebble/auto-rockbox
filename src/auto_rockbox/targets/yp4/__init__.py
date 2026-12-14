@@ -27,9 +27,11 @@ from ...workspace import ConfigError
 from . import devblock
 from .power import guard
 from .rom import (
+    FLASH_WINDOW,
     LOAD_RANGE,
     ROM_PID,
     ROM_VID,
+    WRITABLE,
     DeviceError,
     Rom,
     UsbId,
@@ -116,19 +118,31 @@ class Yp4(Target):
 
     @staticmethod
     def start(rom: Rom, elf: Elf, sp: int = LOAD_RANGE[1]) -> UsbId:
-        """Load ELF's segments into SRAM and start it; the ROM device it
-        was, to wait for a new one. Segments outside LOAD_RANGE or into the
-        dev block are refused before anything is written."""
+        """Load ELF's segments into SRAM, write those in the flash window to
+        flash (changed sectors only), and start it; the ROM device it was, to
+        wait for a new one. Segments anywhere else (the dev block, the boot
+        loader's or the settings' flash) are refused before anything is
+        written."""
         segs = [s for s in elf.segments if s.memsz]
+        ram, flash = [], []
         for s in segs:
             end = s.paddr + s.memsz
-            if not (LOAD_RANGE[0] <= s.paddr and end <= devblock.DEV_BLOCK):
-                raise DeviceError(f"segment {s.paddr:#x}+{s.memsz:#x} outside "
-                                  f"[{LOAD_RANGE[0]:#x}, {devblock.DEV_BLOCK:#x}) "
-                                  "(SRAM below the dev block)")
-        for s in segs:
+            if LOAD_RANGE[0] <= s.paddr and end <= devblock.DEV_BLOCK:
+                ram.append(s)
+            elif (FLASH_WINDOW + WRITABLE[0] <= s.paddr
+                  and end <= FLASH_WINDOW + WRITABLE[1] and len(s.data) == s.memsz):
+                flash.append(s)
+            else:
+                raise DeviceError(f"segment {s.paddr:#x}+{s.memsz:#x} neither in SRAM "
+                                  f"[{LOAD_RANGE[0]:#x}, {devblock.DEV_BLOCK:#x}) nor in "
+                                  f"the writable flash window")
+        # SRAM first: after the flash `init` every RAM load also rewrites the
+        # ROM's scratch sector (module docstring). `init` turns the window on.
+        for s in ram:
             if s.data:
                 rom.load(s.paddr, s.data)
+        for s in flash:
+            rom.program(s.paddr - FLASH_WINDOW, s.data)
         old = rom.check_device()
         rom.launch(elf.entry, sp)
         return old

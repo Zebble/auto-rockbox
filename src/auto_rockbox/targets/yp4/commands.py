@@ -9,6 +9,7 @@ from argparse import Namespace
 from pathlib import Path
 
 from ...elf import Elf
+from ...fb import decode, scaled
 from ...registry import Context, arg, command
 from . import Yp4
 from .power import set_charging
@@ -272,3 +273,35 @@ def load(ctx: Context, args: Namespace) -> int:
     print(f"back in ROM USB ({back.name}, device {back.dev})" if back
           else f"no return to ROM USB within {args.wait:.0f} s")
     return 0 if back else 1
+
+
+@command("fb", help="read the framebuffer an image left in SRAM (after its run, in ROM USB) "
+                    "into a PNG",
+         target=YP4,
+         args=[arg("elf", type=Path, help="the image that ran (for lcd_static_framebuffer)"),
+               arg("out", type=Path, nargs="?", default=Path("fb.png")),
+               arg("--scale", type=int, default=2)])
+def fb(ctx: Context, args: Namespace) -> int:
+    t = _yp4(ctx)
+    addr, size = Elf(args.elf).symbols["lcd_static_framebuffer"]
+    need = 2 * t.lcd.width * t.lcd.height
+    if size < need:
+        raise DeviceError(f"lcd_static_framebuffer: {size} bytes, {need} needed")
+    with t.session() as rom:
+        raw = rom.read_mem(addr, need)
+    im = decode(raw, t.lcd)
+    (scaled(im, args.scale) if args.scale > 1 else im).save(args.out)
+    print(f"{args.out}: {t.lcd.width}x{t.lcd.height} from {addr:#x}")
+    return 0
+
+
+@command("mem", help="hex dump of memory, read by the boot ROM (in ROM USB)", target=YP4,
+         args=[arg("addr", type=num), arg("n", type=num, nargs="?", default=64)])
+def mem(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        data = rom.read_mem(args.addr, args.n)
+    for off in range(0, len(data), 16):
+        row = data[off:off + 16]
+        text = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
+        print(f"{args.addr + off:08x}  {row.hex(' ')}  {text}")
+    return 0
