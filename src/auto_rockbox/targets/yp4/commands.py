@@ -19,6 +19,7 @@ from .rom import (
     REASON_USB,
     SECTOR,
     WRITABLE,
+    DeviceError,
     Op,
     Status,
     crc16,
@@ -161,6 +162,52 @@ def peek(ctx: Context, args: Namespace) -> int:
             a = args.addr + 4 * i
             print(f"{a:#010x}: {rom.read32(a):#010x}")
     return 0
+
+
+ADC_CHANNELS = (0, 2, 3, 9)            # the key ladder channels (docs/yp4/hardware.md)
+DETECT_PADS = {5: "jack", 6: "sd", 7: "pad1.7"}     # bank 1 GPIO inputs, active low
+ADC_STEP = 0x100                        # a change this large prints a line
+PMU_KEY_EVENTS = 0x31                   # PMU events; bits 4-6 the power key (read, write back)
+PMU_POWER_KEY = 0x70
+
+
+@command("adc", help="the key ADC channels, detect pads and PMU key events, a line at each change, "
+         "for SECONDS (press keys meanwhile)", target=YP4,
+         args=[arg("seconds", type=float, nargs="?", default=0,
+                   help="0: one reading")])
+def adc(ctx: Context, args: Namespace) -> int:
+    end = time.monotonic() + args.seconds
+    last: list[int] | None = None
+    t0 = time.monotonic()
+    with _yp4(ctx).session() as rom:
+        while True:
+            try:
+                samples, inputs = rom.adc_keys()
+            except DeviceError as e:
+                # A key that resets the player: say when, and go on once it is back
+                print(f"{time.monotonic() - t0:6.2f}s ROM USB lost ({e})", flush=True)
+                gone = next(iter(rom_devices()), None)  # a wedged device stays enumerated
+                back = wait_rom(min(end, time.monotonic() + 30), gone)
+                print(f"{time.monotonic() - t0:6.2f}s "
+                      + (f"back (device {back.dev})" if back else "not back"), flush=True)
+                if not back:
+                    return 1
+                last = None
+                continue
+            pmu31 = rom.pmu_read(PMU_KEY_EVENTS)
+            if pmu31 & PMU_POWER_KEY:
+                rom.pmu_ack(PMU_KEY_EVENTS, pmu31 & PMU_POWER_KEY)
+            now = [*samples, inputs, pmu31]
+            if last is None or now[-2:] != last[-2:] or any(
+                    abs(a - b) >= ADC_STEP for a, b in zip(now, last, strict=True)):
+                chans = " ".join(f"ch{c}={v:#06x}" for c, v in zip(ADC_CHANNELS, samples,
+                                                                   strict=True))
+                low = [n for pin, n in DETECT_PADS.items() if not inputs >> pin & 1]
+                print(f"{time.monotonic() - t0:6.2f}s {chans}  low: {' '.join(low) or '-'}"
+                      f"  pmu31={pmu31:#04x}", flush=True)
+                last = now
+            if time.monotonic() >= end:
+                return 0
 
 
 LCD_REPORT = ("fail_step", "lcd_status", "lcd_ctrl", "lcd_if", "clk_64", "clk_74",

@@ -65,7 +65,7 @@ class Yp4(Target):
     name = "yp4"
     summary = "SL6806, 4 MiB NOR (XIP), 1 MiB SRAM; boot ROM USB 301a:2800 (M + plug in)"
     lcd = Lcd(240, 296)                 # measured (docs/yp4/hardware.md, Panel)
-    key_letters = "UDLRS"               # GUESS: d-pad + select until the key driver exists
+    key_letters = "UDLRSMB"             # d-pad, S = centre (PMU power key), M, B = Back
     capabilities = frozenset({"battery"})
     return_line = devblock.RETURN_LINE
 

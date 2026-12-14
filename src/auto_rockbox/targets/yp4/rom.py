@@ -63,7 +63,7 @@ LOAD_RANGE = (0x810000, 0x900000)
 REASON_FIRMWARE = 0                 # boot reason: the bootloader loads FIRM
 REASON_USB = 7                      # boot reason: the bootloader serves ROM USB download
 
-PAYLOAD_SOURCES = ("svc.c", "lcd.c", "svc.h", "entry.S", "svc.ld")
+PAYLOAD_SOURCES = ("svc.c", "lcd.c", "adc.c", "svc.h", "entry.S", "svc.ld")
 PAYLOAD_CFLAGS = ("-mcpu=cortex-m4", "-mthumb", "-Os", "-ffreestanding", "-fno-builtin",
                   "-nostdlib", "-Wall", "-Wextra", "-ffunction-sections")
 
@@ -80,6 +80,7 @@ class Op(IntEnum):
     LCD_BACKLIGHT = 8   # a0 = 0/1: pad 1.3 GPIO out at that level; 2: pad 1.3 to PWM mux
     CPU_CLOCK = 9       # reply: processor clock in Hz (SysTick over 10 ms of the 1 MHz counter)
     LAUNCH = 10         # a0 = Thumb entry, a1 = SP, a2 = VTOR (0 = leave); no reply on success
+    ADC_KEYS = 11       # reply: ADC channels 0, 2, 3, 9, bank 1 input, ADC CTRL (payload/adc.c)
 
 
 class Status(IntEnum):
@@ -159,13 +160,13 @@ def build_payload(out: Path, toolchain: str) -> Path:
     if binary.exists() and stamp.exists() and stamp.read_text() == digest.hexdigest():
         return binary
     out.mkdir(parents=True, exist_ok=True)
+    units = [n for n in PAYLOAD_SOURCES if n.endswith((".c", ".S"))]
+    objs = [str(out / Path(n).with_suffix(".o").name) for n in units]
     steps = [
-        [f"{toolchain}gcc", *PAYLOAD_CFLAGS, "-c", str(src / "svc.c"), "-o", str(out / "svc.o")],
-        [f"{toolchain}gcc", *PAYLOAD_CFLAGS, "-c", str(src / "lcd.c"), "-o", str(out / "lcd.o")],
-        [f"{toolchain}gcc", *PAYLOAD_CFLAGS, "-c", str(src / "entry.S"),
-         "-o", str(out / "entry.o")],
-        [f"{toolchain}ld", "-T", str(src / "svc.ld"), "--gc-sections", str(out / "entry.o"),
-         str(out / "svc.o"), str(out / "lcd.o"), "-o", str(out / "svc.elf")],
+        *([f"{toolchain}gcc", *PAYLOAD_CFLAGS, "-c", str(src / n), "-o", o]
+          for n, o in zip(units, objs, strict=True)),
+        [f"{toolchain}ld", "-T", str(src / "svc.ld"), "--gc-sections", *objs,
+         "-o", str(out / "svc.elf")],
         [f"{toolchain}objcopy", "-O", "binary", "--only-section=.text", str(out / "svc.elf"),
          str(binary)],
     ]
@@ -325,6 +326,12 @@ class Rom:
         f = self.tmp / "load.bin"
         f.write_bytes(data)
         self.smtlink("write_mem", hex(addr), 0, 0, f, timeout=60 + len(data) / 100_000)
+
+    def adc_keys(self) -> tuple[list[int], int]:
+        """The key ladder channels (0, 2, 3, 9) and bank 1's input word; the
+        first call sets the ADC and the key and detect pads up"""
+        w = self.ok(Op.ADC_KEYS).words
+        return list(w[3:7]), w[7]
 
     def read_mem(self, addr: int, n: int) -> bytes:
         """N bytes of memory at ADDR, read by the ROM itself (no payload)"""
