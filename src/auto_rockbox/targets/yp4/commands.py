@@ -192,7 +192,9 @@ def lcd(ctx: Context, args: Namespace) -> int:
          target=YP4,
          args=[arg("elf", type=Path),
                arg("--sp", type=num, default=LOAD_RANGE[1],
-                   help="initial SP (the image's start-up code sets its own)")])
+                   help="initial SP (the image's start-up code sets its own)"),
+               arg("--wait", type=float, default=0, metavar="SECONDS",
+                   help="then wait this long for the image to return to ROM USB")])
 def load(ctx: Context, args: Namespace) -> int:
     elf = Elf(args.elf)
     segs = [s for s in elf.segments if s.data]
@@ -207,6 +209,12 @@ def load(ctx: Context, args: Namespace) -> int:
             rom.load(s.paddr, s.data)
         print(f"loaded {sum(len(s.data) for s in segs)} bytes in {time.monotonic() - t0:.1f} s; "
               f"entry {elf.entry:#x}")
+        old = rom.check_device()
         rom.launch(elf.entry, args.sp)
     print("started")
-    return 0
+    if not args.wait:
+        return 0
+    back = wait_rom(time.monotonic() + args.wait, old)
+    print(f"back in ROM USB ({back.name}, device {back.dev})" if back
+          else f"no return to ROM USB within {args.wait:.0f} s")
+    return 0 if back else 1
