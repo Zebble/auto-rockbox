@@ -22,6 +22,10 @@ FIRM_SLOT = 0x10000         # flash offset the partition table points at
 HEADER = 0x30               # header bytes; then 0x400 bytes the bootloader skips
 PAYLOAD = FIRM_SLOT + HEADER + 0x400
 BL_RAM = 0x81FC00           # the bootloader's image, BSS and stack start here
+# The build's XIP codec area image (rockbox: make xipcodecs) and its flash
+# offset (yp4.h XIP_CODEC_AREA_START less the window)
+XIP_CODECS = "lib/rbcodec/codecs/xip/codecs.flash"
+XIP_CODEC_AREA = 0x100000
 
 
 @dataclass(frozen=True)
@@ -32,7 +36,8 @@ class Part:
 
 def firm_slot(elf: Elf) -> list[Part]:
     """The flash parts that make ELF start from the stock bootloader: the
-    slot (header + SRAM part) and the ELF's segments in the flash window"""
+    slot (header + SRAM part), the ELF's segments in the flash window and,
+    if the build made one, its XIP codec area"""
     ram, flash = [], []
     for s in (s for s in elf.segments if s.memsz):
         if LOAD_RANGE[0] <= s.paddr < LOAD_RANGE[1]:
@@ -65,4 +70,15 @@ def firm_slot(elf: Elf) -> list[Part]:
         if p.offset < slot_end and p.offset + len(p.data) > FIRM_SLOT:
             raise DeviceError(f"flash segment {p.offset:#x} overlaps the slot "
                               f"{FIRM_SLOT:#x}..{slot_end:#x}")
+    xip = elf.path.parent / XIP_CODECS
+    if xip.exists():
+        area = Part(XIP_CODEC_AREA, xip.read_bytes())
+        area_end = area.offset + len(area.data)
+        if area_end > WRITABLE[1]:
+            raise DeviceError(f"{xip}: ends at {area_end:#x}, past the writable flash")
+        for p in flash:
+            if p.offset < area_end and p.offset + len(p.data) > area.offset:
+                raise DeviceError(f"flash segment {p.offset:#x} overlaps the XIP codec "
+                                  f"area {area.offset:#x}..{area_end:#x}")
+        flash.append(area)
     return [Part(FIRM_SLOT, slot), *flash]
