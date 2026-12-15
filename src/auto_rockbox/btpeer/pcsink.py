@@ -58,15 +58,23 @@ class Agent:
                  discoverable: bool = True, say: Callable[[str], object] = print) -> None:
         self.name, self.log, self.say = name, log, say
         self.trusted: set[str] = set()
+        self._registered = threading.Event()
         self._default = threading.Event()
         self._lock = threading.Lock()
-        self.proc = subprocess.Popen(["bluetoothctl"], stdin=subprocess.PIPE,
+        # its own agent, registered at start with CAPABILITY: an "agent"
+        # command would race that registration and fail, and "default-agent"
+        # only works once it is registered
+        self.proc = subprocess.Popen(["bluetoothctl", "--agent", capability],
+                                     stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
         if self.proc.stdin is None or self.proc.stdout is None:
             raise ArbError("bluetoothctl: no pipes")
         self._stdin, self._stdout = self.proc.stdin, self.proc.stdout
         threading.Thread(target=self._read, daemon=True).start()
-        for cmd in ("power on", f"agent {capability}", "default-agent", "pairable on",
+        self.send("power on")
+        if not self._registered.wait(DEFAULT_AGENT_S):
+            say(f"agent: bluetoothctl registered no agent in {DEFAULT_AGENT_S:g} s")
+        for cmd in ("default-agent", "pairable on",
                     "discoverable on" if discoverable else "discoverable off"):
             self.send(cmd)
         if not self._default.wait(DEFAULT_AGENT_S):
@@ -96,6 +104,8 @@ class Agent:
             for line in filter(None, (ln.strip() for ln in lines)):
                 self.log.write(line + "\n")
                 self._seen(line)
+                if "Agent registered" in line:
+                    self._registered.set()
                 if "Default agent request successful" in line:
                     self._default.set()
             if "(yes/no)" in buf:
