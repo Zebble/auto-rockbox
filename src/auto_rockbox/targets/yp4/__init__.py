@@ -52,8 +52,8 @@ class Yp4(Target):
         smtlink        the smtlink_dump binary (the smartlink_flash project) that
                        talks to ROM USB; required by every command that does
         stock_image    a full 4 MiB read of this player's flash (stock), for
-                       `stock`; no default. Private: it holds this player's
-                       settings (PSMP).
+                       `stock`, and checked before `install`; no default.
+                       Private: it holds this player's settings (PSMP).
         charge_limit_mv = 4180
                        before a run the charger goes off at or above this
         battery_log = "<paths.build>/yp4-battery.log"

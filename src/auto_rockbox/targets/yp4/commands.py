@@ -23,12 +23,14 @@ from .rom import (
     WRITABLE,
     DeviceError,
     Op,
+    Rom,
     Status,
     _status,
     crc16,
     rom_devices,
     wait_rom,
 )
+from .stockimage import other_bootloader, problems
 
 YP4 = {"yp4"}
 
@@ -38,6 +40,34 @@ def _yp4(ctx: Context) -> Yp4:
     if not isinstance(t, Yp4):
         raise TypeError(f"{t.name}: not a YP4")
     return t
+
+
+def _backup(t: Yp4, path: Path | None) -> bytes | None:
+    """The stock image at PATH, or the configured one; None, with the
+    reason printed, unless it can bring the stock firmware back"""
+    path = path or t.conf.opt_path("stock_image")
+    if path is None:
+        print("no stock backup: read the flash with `read-flash` while the stock firmware "
+              "is on it and set [targets.yp4] stock_image", file=sys.stderr)
+        return None
+    if not path.is_file():
+        print(f"stock backup {path}: no such file", file=sys.stderr)
+        return None
+    image = path.read_bytes()
+    bad = problems(image)
+    for what in bad:
+        print(f"stock backup {path}: {what}", file=sys.stderr)
+    return None if bad else image
+
+
+def _same_player(rom: Rom, image: bytes) -> bool:
+    """The player has the backup's bootloader and partition table, which
+    nothing here writes; prints why not"""
+    diff = other_bootloader(rom, image)
+    if diff:
+        print("the player's bootloader or partition table is not the backup's (flash "
+              f"{', '.join(hex(a) for a in diff)}): nothing written", file=sys.stderr)
+    return not diff
 
 
 def num(s: str) -> int:
@@ -97,6 +127,10 @@ def read_flash(ctx: Context, args: Namespace) -> int:
         data = rom.read_flash(args.addr, args.size)
     args.out.write_bytes(data)
     print(f"{args.out}: {len(data)} bytes from {args.addr:#x}")
+    if len(data) == IMAGE_SIZE:
+        bad = problems(data)
+        print("not a stock backup: " + "; ".join(bad) if bad
+              else "a complete stock backup (its check words match)")
     return 0
 
 
@@ -120,29 +154,38 @@ def verify(ctx: Context, args: Namespace) -> int:
     return 1 if writable else 0
 
 
-@command("stock", help="write a stock image back (inside the writable range) and boot it",
+@command("stock", help="write a stock backup back (all but the bootloader and this "
+                       "player's settings, which stay as they are) and boot it",
          target=YP4, args=[arg("image", type=Path, nargs="?",
                                help="a full 4 MiB read (default: [targets.yp4] stock_image)")])
 def stock(ctx: Context, args: Namespace) -> int:
     t = _yp4(ctx)
-    path = args.image or t.conf.opt_path("stock_image")
-    if path is None:
-        print("no image: give one or set [targets.yp4] stock_image", file=sys.stderr)
+    image = _backup(t, args.image)
+    if image is None:
         return 1
     with t.session() as rom:
-        rom.flash(path.read_bytes())
+        if not _same_player(rom, image):
+            return 1
+        rom.flash(image)
         rom.reset(REASON_FIRMWARE)
     print("stock firmware booting")
     return 0
 
 
 @command("install", help="write an image to the FIRM slot so the stock bootloader starts "
-                         "it at power-on (changed sectors only), then optionally boot it",
+                         "it at power-on (changed sectors only), then optionally boot it; "
+                         "needs the stock backup ([targets.yp4] stock_image)",
          target=YP4, args=[arg("elf", type=Path),
                            arg("--boot", action="store_true", help="reset into it after")])
 def install(ctx: Context, args: Namespace) -> int:
+    t = _yp4(ctx)
     parts = firm_slot(Elf(args.elf))
-    with _yp4(ctx).session() as rom:
+    image = _backup(t, None)
+    if image is None:
+        return 1
+    with t.session() as rom:
+        if not _same_player(rom, image):
+            return 1
         for p in parts:
             rom.program(p.offset, p.data)
         if args.boot:
