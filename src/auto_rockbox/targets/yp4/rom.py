@@ -344,6 +344,20 @@ class Rom:
             raise DeviceError(f"read_mem {addr:#x}: {len(data)} of {n} bytes")
         return data
 
+    def read_mem_init(self, addr: int, n: int) -> bytes:
+        """read_mem() with the flash `init` first. The stock bootloader's USB
+        download (boot reason 7) wedges without it: the read stub goes
+        through a flash program (SCRATCH) that never ends with the
+        controller off (found by jaydens-tasty-slop, auto-rockbox)."""
+        f = self.tmp / "read.bin"
+        f.unlink(missing_ok=True)
+        self.smtlink("init", "read_mem", hex(addr), hex(n), f, timeout=60 + n / 20_000)
+        self.flash_ready = True
+        data = f.read_bytes() if f.exists() else b""
+        if len(data) != n:
+            raise DeviceError(f"read_mem {addr:#x}: {len(data)} of {n} bytes")
+        return data
+
     def launch(self, entry: int, sp: int, vtor: int = 0) -> None:
         """Hand the CPU to a loaded image; the ROM's USB stops answering,
         so a call that times out is the good outcome"""

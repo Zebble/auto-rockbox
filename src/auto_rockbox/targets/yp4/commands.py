@@ -354,6 +354,15 @@ def fb(ctx: Context, args: Namespace) -> int:
     return 0
 
 
+@command("ram", help="SRAM to a file, flash `init` first: also after a crashlog=1 run's reset",
+         target=YP4, args=[arg("addr", type=num), arg("n", type=num), arg("out", type=Path)])
+def ram(ctx: Context, args: Namespace) -> int:
+    with _yp4(ctx).session() as rom:
+        args.out.write_bytes(rom.read_mem_init(args.addr, args.n))
+    print(f"{args.out}: {args.n:#x} bytes from {args.addr:#x}")
+    return 0
+
+
 @command("mem", help="hex dump of memory, read by the boot ROM (in ROM USB)", target=YP4,
          args=[arg("addr", type=num), arg("n", type=num, nargs="?", default=64)])
 def mem(ctx: Context, args: Namespace) -> int:

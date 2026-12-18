@@ -72,6 +72,8 @@ class Yp4(Target):
     capabilities = frozenset({"battery"})
     return_line = devblock.RETURN_LINE
 
+    _crashlog = False   # the last launch had crashlog=1
+
     def lock(self) -> DeviceLock:
         return DeviceLock(self.name, file=self.conf.string("lock", "auto-rockbox-yp3.lock"))
 
@@ -155,6 +157,7 @@ class Yp4(Target):
 
     def launch(self, req: RunRequest) -> None:
         config = devblock.run_config(self.run_config(req))
+        self._crashlog = "crashlog" in req.settings
         elf = Elf(req.image)
         with self.rom() as rom:
             rom.load(devblock.CFG, config)
@@ -167,9 +170,14 @@ class Yp4(Target):
 
     def read_log(self, elf: Path | None = None) -> str:
         with self.rom() as rom:
-            head = devblock.log_header(rom.read_mem(devblock.LOG, devblock.LOG_HEADER))
-            ring = rom.read_mem(devblock.LOG + devblock.LOG_HEADER, devblock.RING_BYTES)
-        text = devblock.log_text(head.total, ring)
+            # after a crashlog=1 run the player may be in the bootloader's mode
+            read = rom.read_mem_init if self._crashlog else rom.read_mem
+            raw = read(devblock.LOG, devblock.LOG_HEADER + devblock.RING_BYTES)
+        head = devblock.log_header(raw[:devblock.LOG_HEADER])
+        text = devblock.log_text(head.total, raw[devblock.LOG_HEADER:])
+        if self._crashlog and devblock.RETURN_LINE not in text and "FAULT: " not in text:
+            text += ("-- the run ended in a reset: now in the bootloader's USB download "
+                     "(only `arb yp4 ram` works there; M + reset for the rest)\n")
         return text if head.boots == 1 else text + f"-- {head.boots} boots since the launch\n"
 
 
